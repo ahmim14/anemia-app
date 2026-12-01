@@ -554,12 +554,6 @@ def reset_app() -> None:
         "teaching_mode": False,
         "show_all_details": False,
 
-        # Symptoms and severity
-        "symptomatic_any": "Select...",
-        "high_risk_symptoms": "Select...",
-        "active_bleeding": "Select...",
-        "cvd": "Select...",
-
         # CBC
         "hb": "",
         "hct": "",
@@ -638,14 +632,10 @@ with toggle_col_1:
 with toggle_col_2:
     show_all_details = st.toggle("Expand diagnosis details", value=False, key="show_all_details") if teaching_mode else False
 
-st.header("Symptoms & severity")
-left, right = st.columns(2)
-with left:
-    symptomatic_any = selected(st.selectbox("Is the patient symptomatic from anemia?", ["Select...", "Yes", "No", "Unknown"], key="symptomatic_any"))
-    high_risk_symptoms = selected(st.selectbox("Any high-risk symptoms/signs?", ["Select...", "Yes", "No", "Unknown"], key="high_risk_symptoms"))
-with right:
-    active_bleeding = selected(st.selectbox("Concern for active/ongoing bleeding?", ["Select...", "Yes", "No", "Unknown"], key="active_bleeding"))
-    cvd = selected(st.selectbox("Significant cardiovascular disease (CAD/HF) present?", ["Select...", "Yes", "No", "Unknown"], key="cvd"))
+symptomatic_any = None
+high_risk_symptoms = None
+active_bleeding = None
+cvd = None
 
 st.header("CBC basics")
 left, right = st.columns(2)
