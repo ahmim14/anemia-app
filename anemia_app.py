@@ -884,7 +884,6 @@ with st.expander("CBC context (optional)", expanded=False):
     smear_findings = []
     if smear_abnormal == "Yes":
         smear_findings = st.multiselect("Reported peripheral smear findings", SMEAR_FINDINGS, key="smear_findings", help="Select all findings actually reported. Leave empty if the morphology is not specified.")
-      initial_evaluation_unexplained = None
     ))
 
 st.subheader("Reticulocytes")
