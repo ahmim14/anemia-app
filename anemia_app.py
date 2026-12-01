@@ -884,10 +884,7 @@ with st.expander("CBC context (optional)", expanded=False):
     smear_findings = []
     if smear_abnormal == "Yes":
         smear_findings = st.multiselect("Reported peripheral smear findings", SMEAR_FINDINGS, key="smear_findings", help="Select all findings actually reported. Leave empty if the morphology is not specified.")
-    initial_evaluation_unexplained = selected(st.selectbox(
-        "Initial evaluation completed without an explanation?",
-        ["Select...", "Yes", "No", "Unknown"], key="initial_evaluation_unexplained",
-        help="Select Yes only after clinical review of bleeding, inflammatory disease, liver disease, nutrition, medications, alcohol, and the initial laboratory evaluation. Missing tests will still be flagged.",
+      initial_evaluation_unexplained = None
     ))
 
 st.subheader("Reticulocytes")
