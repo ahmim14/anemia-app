@@ -543,7 +543,6 @@ def hematology_referral_reasons(
     indirect_bili: str | None,
     diagnoses: list[dict[str, Any]],
     morphology: dict[str, Any] | None = None,
-    unexplained_confirmed: bool = False,
 ) -> list[str]:
     """Use the full differential, including candidates outside the displayed top three."""
     reasons: list[str] = []
@@ -560,8 +559,6 @@ def hematology_referral_reasons(
     titles = {item["title"] for item in diagnoses}
     if "Bone marrow process or marrow suppression" in titles:
         reasons.append("Suspected bone marrow process or marrow suppression: consider hematology evaluation, particularly if the inadequate reticulocyte response remains unexplained.")
-    if unexplained_confirmed:
-        reasons.append("Anemia remains unexplained after the entered baseline tests and clinician-confirmed review: consider hematology evaluation for a marrow or other less common cause.")
     if "Possible medication-associated macrocytosis or marrow suppression" in titles and other_cytopenias == "Yes":
         reasons.append("Possible medication-associated marrow suppression with additional cytopenias: coordinate hematology evaluation with the treating clinician.")
     if "Possible radiation-associated marrow suppression" in titles:
@@ -783,7 +780,6 @@ def reset_app() -> None:
         "rapid_onset": "Select...",
         "smear_abnormal": "Select...",
         "smear_findings": [],
-        "initial_evaluation_unexplained": "Select...",
 
         # Reticulocytes
         "retic_mode": "Qualitative",
@@ -1013,23 +1009,8 @@ known["retic_interpretable"] = marrow_response != "Unknown"
 known["folate_interpretable"] = known["folate"] and not folate_status["rbc_needs_reference"] and not folate_status["discordant"]
 vitamins_resolved = b12 is not None and b12 >= 300 and known["folate_interpretable"] and not folate_status["low"]
 workup_gaps = evaluation_gaps(inputs, known, folate_status, marrow_response)
-known["initial_complete"] = not workup_gaps
 morphology = smear_reasoning(smear_findings, mcv_cat)
 exposure_context = exposure_reasoning(exposures, mcv_cat, marrow_response, other_cytopenias, ferritin, b12, folate_status, rapid_onset, known)
-# This is an app completeness check, not a claim that every cause has been excluded.
-measured_explanation = (
-    (ferritin is not None and ferritin < 30) or (tsat is not None and tsat < 20)
-    or (b12 is not None and b12 < 300) or folate_status["low"]
-    or (tsh is not None and (tsh > 5 or tsh < 0.4))
-    or (egfr is not None and egfr < 60)
-    or ldh == "High" or haptoglobin == "Low" or indirect_bili == "High"
-)
-unexplained_confirmed = bool(
-    initial_evaluation_unexplained == "Yes" and not workup_gaps and mcv_cat is not None
-    and not (hb is not None and sex is not None and ((sex == "Female" and hb >= 12) or (sex == "Male" and hb >= 13)))
-    and not measured_explanation and not exposure_context["diagnoses"]
-    and not smear_findings
-)
 if rbc_folate is not None and rbc_folate_lower_limit is not None:
     st.markdown("<style>" + field_style("RBC folate (ng/mL RBC)", "abnormal" if rbc_folate < rbc_folate_lower_limit else "normal") + "</style>", unsafe_allow_html=True)
 iron_pattern = interpret_iron_pattern(ferritin, tsat)
@@ -1075,8 +1056,6 @@ else:
             with st.expander("Missing results / clarification needed", expanded=False):
                 for gap in workup_gaps:
                     st.markdown(f"- {gap}")
-        elif unexplained_confirmed:
-            st.info("The clinician has confirmed that anemia remains unexplained after the entered baseline evaluation and clinical review.")
         else:
             st.caption("Baseline test entries are complete. Review the clinical context and potential contributors before describing the anemia as unexplained.")
 
@@ -1111,7 +1090,7 @@ else:
                 add_dx(dx, "Hemolysis", "An appropriate reticulocyte response may reflect increased red-cell destruction.", ["Normocytic anemia", marrow_response], ["Complete hemolysis markers", "DAT when immune hemolysis is suspected", "Peripheral smear review if not already available"], "Possible", 25)
             elif marrow_response in ("Inadequate response", "Inadequate/low reticulocyte response"):
                 add_dx(dx, "Anemia of chronic inflammation", "An inadequate marrow response can accompany inflammatory disease; confirm the clinical context rather than assuming inflammation from the blood count alone.", ["Normocytic anemia", marrow_response], ["Review chronic inflammatory disease burden", "Complete iron studies", "Consider inflammatory markers when indicated"], "Possible", 30)
-                if other_cytopenias == "Yes" or {"Blasts", "Dysplasia"}.intersection(smear_findings) or unexplained_confirmed:
+                if other_cytopenias == "Yes" or {"Blasts", "Dysplasia"}.intersection(smear_findings):
                     evidence = ["Underproduction pattern"]
                     if other_cytopenias == "Yes":
                         evidence.append("Additional cytopenias")
@@ -1273,7 +1252,7 @@ if morphology["steps"] and (mcv_cat is None or (hb is not None and sex is not No
 # Referral assessment remains available even before an MCV category is selected.
 referral_reasons = hematology_referral_reasons(
     hb, other_cytopenias, smear_abnormal, ldh, haptoglobin, indirect_bili, dx,
-    morphology=morphology, unexplained_confirmed=unexplained_confirmed,
+    morphology=morphology,
 )
 st.markdown("---")
 with st.expander("When to consider Hematology referral", expanded=bool(referral_reasons)):
