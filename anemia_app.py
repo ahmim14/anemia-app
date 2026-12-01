@@ -1,4 +1,5 @@
 import html
+import math
 from typing import Any
 
 import streamlit as st
@@ -383,12 +384,41 @@ def inject_input_highlights(
         st.markdown("<style>" + "".join(rules) + "</style>", unsafe_allow_html=True)
 
 
+def missing_vitamin_tests(known: dict[str, bool]) -> list[str]:
+    """Request only vitamin results that have not already been entered."""
+    if not known["b12"] and not known["folate"]:
+        return ["Check vitamin B12 and folate"]
+    if not known["b12"]:
+        return ["Check vitamin B12"]
+    if not known["folate"]:
+        return ["Check folate"]
+    return []
+
+
+def interpret_folate(
+    serum: float | None, rbc: float | None, rbc_lower_limit: float | None,
+) -> dict[str, Any]:
+    """Compare each specimen with its own reference limit; never use serum cutoffs for RBCs."""
+    serum_low = None if serum is None else serum < 4
+    rbc_low = None if rbc is None or rbc_lower_limit is None else rbc < rbc_lower_limit
+    results = [value for value in (serum_low, rbc_low) if value is not None]
+    return {
+        "low": any(results),
+        "discordant": len(results) == 2 and serum_low != rbc_low,
+        "rbc_needs_reference": rbc is not None and rbc_lower_limit is None,
+        "evidence": ([f"Serum folate {fmt(serum, 1)} ng/mL"] if serum is not None else [])
+        + ([f"RBC folate {fmt(rbc, 1)} ng/mL RBC"] if rbc is not None else [])
+        + ([f"RBC folate lower reference limit {fmt(rbc_lower_limit, 1)} ng/mL RBC"]
+           if rbc is not None and rbc_lower_limit is not None else []),
+    }
+
+
 def build_known(inputs: dict[str, Any]) -> dict[str, bool]:
     known = {
         "ferritin": inputs["ferritin"] is not None,
         "tsat": inputs["tsat"] is not None,
         "b12": inputs["b12"] is not None,
-        "folate": inputs["folate"] is not None,
+        "folate": inputs["folate"] is not None or inputs.get("rbc_folate") is not None,
         "tsh": inputs["tsh"] is not None,
         "egfr": inputs["egfr"] is not None,
         "ldh": known_choice(inputs["ldh"]),
@@ -461,7 +491,7 @@ def next_most_informative(
         return ["Evaluate iron status, kidney function, inflammation, and marrow suppression"]
     if mcv_cat == "Macrocytic (>100)":
         if not known["vits_complete"]:
-            return ["Vitamin B12 and folate"]
+            return missing_vitamin_tests(known)
         if not known["tsh"]:
             return ["TSH"]
         if smear_abnormal is None:
@@ -497,7 +527,7 @@ def progressive_tree_dot(
         elif mcv_cat == "Macrocytic (>100)":
             nodes.append(("Path", "Macrocytic pathway"))
             if not known["vits_complete"]:
-                nodes.append(("Current", "Check B12 and folate"))
+                nodes.append(("Current", "; ".join(missing_vitamin_tests(known))))
             elif not known["tsh"]:
                 nodes.append(("Current", "Check TSH"))
             else:
@@ -532,7 +562,12 @@ def filter_suggestions(lines: list[str], known: dict[str, bool]) -> list[str]:
             continue
         if ("ferritin" in lower or "tsat" in lower or "iron studies" in lower) and known["iron_complete"]:
             continue
-        if ("b12" in lower or "folate" in lower) and known["vits_complete"]:
+        if lower in {"vitamin b12 and folate", "check vitamin b12 and folate", "check b12 and folate"}:
+            filtered.extend(missing_vitamin_tests(known))
+            continue
+        if lower == "check vitamin b12" and known["b12"]:
+            continue
+        if lower == "check folate" and known["folate"]:
             continue
         if "tsh" in lower and known["tsh"]:
             continue
@@ -577,6 +612,8 @@ def reset_app() -> None:
         # Vitamins
         "b12": "",
         "folate": "",
+        "rbc_folate": "",
+        "rbc_folate_lower_limit": "",
 
         # Hemolysis markers
         "ldh": "Select...",
@@ -707,7 +744,25 @@ with st.expander("Vitamin B12 / folate", expanded=(mcv_cat == "Macrocytic (>100)
     with c1:
         b12 = to_float(st.text_input("Vitamin B12 (pg/mL)", placeholder="leave blank if unknown", key="b12"))
     with c2:
-        folate = to_float(st.text_input("Folate (ng/mL)", placeholder="leave blank if unknown", key="folate"))
+        folate = to_float(st.text_input("Folate (ng/mL)", placeholder="leave blank if unknown", key="folate", help="Serum folate result."))
+    c3, c4 = st.columns(2)
+    with c3:
+        rbc_folate_text = st.text_input("RBC folate (ng/mL RBC)", placeholder="leave blank if unknown", key="rbc_folate")
+        rbc_folate = to_float(rbc_folate_text)
+        if rbc_folate_text.strip() and (rbc_folate is None or not math.isfinite(rbc_folate) or rbc_folate < 0):
+            st.warning("Enter a non-negative, finite RBC folate result in ng/mL RBC.")
+            rbc_folate = None
+    with c4:
+        rbc_limit_text = st.text_input("RBC folate lower reference limit (ng/mL RBC)", placeholder="from the laboratory report", key="rbc_folate_lower_limit", help="Use the lower reference limit on the same report, in ng/mL RBC.")
+        rbc_folate_lower_limit = to_float(rbc_limit_text)
+        if rbc_limit_text.strip() and (rbc_folate_lower_limit is None or not math.isfinite(rbc_folate_lower_limit) or rbc_folate_lower_limit <= 0):
+            st.warning("Enter a positive, finite lower reference limit in ng/mL RBC.")
+            rbc_folate_lower_limit = None
+    folate_status = interpret_folate(folate, rbc_folate, rbc_folate_lower_limit)
+    if folate_status["rbc_needs_reference"]:
+        st.info("RBC folate is recorded. Add its laboratory lower reference limit to interpret it.")
+    if folate_status["discordant"]:
+        st.warning("Serum and RBC folate results disagree. Review the laboratory ranges, B12 status, supplementation, and transfusion history before attributing anemia to folate deficiency.")
 
 with st.expander("Hemolysis markers", expanded=marrow_response in ("Appropriate response", "Appropriate/high reticulocyte response")):
     c1, c2, c3 = st.columns(3)
@@ -735,6 +790,7 @@ with st.expander("High-yield medications and exposures", expanded=False):
             "Metformin (long-term)",
             "Alcohol use (heavy)",
             "Chemotherapy / antimetabolites",
+            "Radiation therapy",
             "Hydroxyurea",
             "Folate-antagonist medication",
             "Linezolid",
@@ -752,6 +808,7 @@ inputs = {
     "tsat": tsat,
     "b12": b12,
     "folate": folate,
+    "rbc_folate": rbc_folate,
     "tsh": tsh,
     "egfr": egfr,
     "ldh": ldh,
@@ -763,6 +820,8 @@ inputs = {
     "smear_abnormal": smear_abnormal,
 }
 known = build_known(inputs)
+if rbc_folate is not None and rbc_folate_lower_limit is not None:
+    st.markdown("<style>" + field_style("RBC folate (ng/mL RBC)", "abnormal" if rbc_folate < rbc_folate_lower_limit else "normal") + "</style>", unsafe_allow_html=True)
 iron_pattern = interpret_iron_pattern(ferritin, tsat)
 
 if teaching_mode:
@@ -838,13 +897,12 @@ else:
                     add_dx(dx, "Bone marrow process or marrow suppression", "An inadequate marrow response, other cytopenias, or abnormal morphology may indicate marrow pathology or medication-related suppression.", evidence, ["Trend complete blood count", "Review medication and exposure history", "Consider hematology evaluation if unexplained"], "Supported" if other_cytopenias == "Yes" or smear_abnormal == "Yes" else "Possible", 22)
 
         elif mcv_cat == "Macrocytic (>100)":
-            if (b12 is None or b12 >= 200) and (folate is None or folate >= 4):
+            if (b12 is None or b12 >= 200) and not folate_status["low"]:
                 evidence = ["Macrocytosis"]
                 if b12 is not None:
                     evidence.append(f"B12 {fmt(b12, 0)} pg/mL")
-                if folate is not None:
-                    evidence.append(f"Folate {fmt(folate, 1)} ng/mL")
-                add_dx(dx, "Non-megaloblastic macrocytosis or marrow disorder", "When B12 and folate are not low, consider alcohol, liver disease, hypothyroidism, medication effects, reticulocytosis, or marrow pathology.", evidence, ["Review medications and alcohol exposure", "Consider liver testing", "Check TSH if not already entered", "Consider hematology evaluation if persistent or unexplained"], "Possible", 30)
+                evidence.extend(folate_status["evidence"])
+                add_dx(dx, "Non-megaloblastic macrocytosis or marrow disorder", "Consider alcohol, liver disease, hypothyroidism, medication effects, reticulocytosis, or marrow pathology. Missing vitamin results do not exclude deficiency.", evidence, ["Review medications and alcohol exposure", "Consider liver testing", "Check TSH if not already entered", "Consider hematology evaluation if persistent or unexplained"], "Possible", 30)
 
         if ferritin is not None and ferritin < 30:
             evidence = [f"Ferritin {fmt(ferritin, 0)} ng/mL", f"MCV: {mcv_cat.split(' ')[0]}"]
@@ -857,8 +915,14 @@ else:
         elif b12 is not None and 200 <= b12 < 300:
             add_dx(dx, "Borderline vitamin B12 status", "Borderline vitamin B12 may warrant biochemical confirmation when symptoms or macrocytosis are present.", [f"B12 {fmt(b12, 0)} pg/mL"], ["Consider methylmalonic acid", "Assess dietary and malabsorption risk"], "Possible", 28)
 
-        if folate is not None and folate < 4:
-            add_dx(dx, "Folate deficiency", "A low folate level supports a megaloblastic process.", [f"Folate {fmt(folate, 1)} ng/mL"], ["Assess nutrition and alcohol exposure", "Review folate-antagonist medications"], "Strongly supported", 8)
+        if folate_status["low"]:
+            add_dx(dx, "Possible folate deficiency" if folate_status["discordant"] else "Folate deficiency", "A folate result below its reference limit supports possible deficiency; interpret with B12 status and the clinical context." + (" Serum and RBC results are discordant and require review." if folate_status["discordant"] else ""), folate_status["evidence"], ["Assess nutrition and alcohol exposure", "Review folate-antagonist medications", "Review B12 status before attributing findings to folate deficiency"], "Possible" if folate_status["discordant"] or (folate is None or folate >= 4) else "Strongly supported", 8)
+
+        if "Radiation therapy" in exposures and (
+            marrow_response in ("Inadequate response", "Inadequate/low reticulocyte response")
+            or other_cytopenias == "Yes"
+        ):
+            add_dx(dx, "Possible radiation-associated marrow suppression", "Radiation therapy involving active marrow may contribute to reduced blood-cell production. Exposure alone does not establish the cause of anemia.", ["Radiation therapy history", marrow_response] + (["Additional cytopenias"] if other_cytopenias == "Yes" else []), ["Review radiation field, dose, and timing with the treating team", "Trend CBC and correlate cytopenias with treatment timing", "Consider hematology evaluation if persistent or unexplained"], "Possible", 23)
 
         hemolysis_pattern = ldh == "High" and haptoglobin == "Low" and indirect_bili == "High"
         if hemolysis_pattern:
@@ -877,7 +941,7 @@ else:
             mixed_findings.append("Normal MCV does not exclude iron deficiency; this may represent early iron deficiency or a mixed anemia.")
         if rdw == "High" and mcv_cat == "Normocytic (80–100)":
             mixed_findings.append("High RDW with a normal MCV may reflect competing microcytic and macrocytic processes.")
-        if mcv_cat == "Microcytic (<80)" and ((b12 is not None and b12 < 200) or (folate is not None and folate < 4)):
+        if mcv_cat == "Microcytic (<80)" and ((b12 is not None and b12 < 200) or folate_status["low"]):
             mixed_findings.append("Vitamin deficiency with microcytosis suggests a possible mixed anemia in which a microcytic process masks macrocytosis.")
         if "Recent transfusion (last 3 months)" in exposures:
             mixed_findings.append("Recent transfusion may alter MCV and RDW, reducing the reliability of morphology-based classification.")
@@ -916,6 +980,12 @@ else:
         st.markdown("#### Recommended next steps")
         base_steps = next_most_informative(mcv_cat, marrow_response, known, smear_abnormal)
         general_steps = ["Peripheral smear review", "Reticulocyte count or RPI", "Complete iron studies with ferritin and TSAT", "Vitamin B12 and folate", "Complete hemolysis markers", "TSH", "eGFR or creatinine"]
+        if folate_status["rbc_needs_reference"]:
+            base_steps = (["Review the RBC folate laboratory lower reference limit"] if folate is None else []) + base_steps
+        if folate_status["discordant"]:
+            base_steps = ["Review discordant serum and RBC folate results with B12 status"] + base_steps
+        if "Radiation therapy" in exposures:
+            base_steps = ["Review radiation field, dose, timing, and CBC trend"] + base_steps
         filtered_steps = filter_suggestions(base_steps + general_steps, known)
         tests: list[str] = []
         actions: list[str] = []
