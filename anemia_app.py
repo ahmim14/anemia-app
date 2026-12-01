@@ -395,6 +395,180 @@ def missing_vitamin_tests(known: dict[str, bool]) -> list[str]:
     return []
 
 
+# Morphology and exposure associations guide evaluation, not a definitive diagnosis.
+# Sources: Merck Manual, Evaluation of Anemia / Overview of Hemolytic Anemia /
+# Megaloblastic Macrocytic Anemias; MHRA metformin B12 safety update;
+# DailyMed prescribing information for linezolid and valproate.
+# https://www.merckmanuals.com/professional/hematology/anemias-caused-by-hemolysis/overview-of-hemolytic-anemia
+# https://www.merckmanuals.com/professional/hematology/anemias-caused-by-deficient-erythropoiesis/megaloblastic-macrocytic-anemias
+# https://www.gov.uk/drug-safety-update/metformin-and-reduced-vitamin-b12-levels-new-advice-for-monitoring-patients-at-risk
+# https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=6e70e63b-bfd5-478d-a8ee-8ba22c9efabd
+# https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=cef3e335-5891-412f-89c4-79fcd2f145b7
+SMEAR_FINDINGS = [
+    "Blasts", "Schistocytes", "Dysplasia", "Target cells", "Spherocytes",
+    "Macro-ovalocytes / hypersegmented neutrophils", "Other abnormality",
+]
+MARROW_SUPPRESSIVE_EXPOSURES = {
+    "Chemotherapy / antimetabolites", "Hydroxyurea", "Folate-antagonist medication",
+    "Linezolid", "Valproate", "Marrow-toxic antiviral",
+}
+
+
+def evaluation_gaps(inputs: dict[str, Any], known: dict[str, bool],
+                    folate_status: dict[str, Any], marrow_response: str) -> list[str]:
+    gaps = missing_vitamin_tests(known)
+    if folate_status["rbc_needs_reference"]:
+        gaps.append("Review the RBC folate laboratory lower reference limit")
+    if folate_status["discordant"]:
+        gaps.append("Review discordant serum and RBC folate results with B12 status")
+    if inputs["b12"] is not None and 200 <= inputs["b12"] < 300:
+        gaps.append("Consider methylmalonic acid to clarify borderline B12 status")
+    if not known["retic_any"]:
+        gaps.append("Reticulocyte count or RPI")
+    elif marrow_response == "Unknown":
+        gaps.append("Calculate RPI using a numeric reticulocyte count and hematocrit to assess the marrow response")
+    for key, label in (("ferritin", "Check ferritin"), ("tsat", "Check TSAT"),
+                       ("tsh", "TSH"), ("egfr", "eGFR or creatinine")):
+        if not known[key]:
+            gaps.append(label)
+    if not known["smear"]:
+        gaps.append("Peripheral smear result")
+    if not known["hemo_complete"]:
+        missing = [label for key, label in (("ldh", "LDH"), ("haptoglobin", "haptoglobin"),
+                   ("indirect_bili", "indirect bilirubin")) if not known[key]]
+        gaps.append("Check " + ", ".join(missing) + " to complete hemolysis assessment")
+    return dedupe_lines(gaps)
+
+
+def smear_reasoning(findings: list[str], mcv_cat: str | None) -> dict[str, Any]:
+    result: dict[str, Any] = {"diagnoses": [], "steps": [], "referrals": [], "alerts": []}
+    def candidate(title, rationale, finding, workup, priority):
+        add_dx(result["diagnoses"], title, rationale, [finding + " on smear"], workup, "Possible", priority)
+        result["steps"].extend(workup)
+    if "Blasts" in findings:
+        candidate("Suspected acute leukemia or other marrow malignancy",
+                  "Reported circulating blasts require prompt expert confirmation and evaluation for a hematologic malignancy; morphology alone does not establish the diagnosis.",
+                  "Blasts", ["Arrange urgent hematology assessment for reported blasts", "Review the full CBC, differential, and blast morphology; hematology may direct flow cytometry and marrow evaluation"], 0)
+        result["referrals"].append("Urgent hematology assessment: reported blasts on the peripheral smear.")
+        result["alerts"].append("Blasts are reported on the smear. Arrange urgent hematology assessment; do not wait for completion of the routine anemia workup.")
+    if "Schistocytes" in findings:
+        candidate("Fragmentation hemolysis: microangiopathic or mechanical causes",
+                  "Schistocytes raise concern for red-cell fragmentation, including TMA, DIC, or mechanical hemolysis. They do not by themselves establish TTP.",
+                  "Schistocytes", ["Arrange prompt assessment of schistocytes with platelet count, renal function, and hemolysis testing", "Assess for TMA, DIC, or mechanical hemolysis; consider coagulation studies and valve/device history", "Seek urgent hematology input if TMA is suspected; evaluation should not await all confirmatory tests"], 1)
+        result["referrals"].append("Prompt assessment for schistocytes; urgent hematology input when TMA or clinically significant fragmentation hemolysis is suspected.")
+        result["alerts"].append("Schistocytes are reported. Promptly assess platelet count, hemolysis, and renal function; suspected TMA requires urgent evaluation.")
+    if "Dysplasia" in findings:
+        candidate("Possible myelodysplastic syndrome or other marrow disorder",
+                  "Dysplasia raises concern for a marrow disorder, but vitamin deficiencies and treatment effects can mimic dysplastic changes.",
+                  "Dysplasia", ["Arrange hematology review of reported dysplasia", "Evaluate nutritional and medication-related mimics before assigning a marrow diagnosis", "Consider marrow examination under hematology guidance"], 9)
+        result["referrals"].append("Hematology evaluation for reported dysplasia, including review for reversible mimics.")
+    if "Target cells" in findings:
+        candidate("Thalassemia trait / hemoglobinopathy" if mcv_cat == "Microcytic (<80)" else "Hemoglobinopathy or liver-related target cells",
+                  "Target cells can accompany hemoglobinopathies, liver disease, or a post-splenectomy state. Microcytosis increases consideration of thalassemia; assess iron status as well.",
+                  "Target cells", ["Review iron status, RBC count, and hemoglobinopathy or family history", "Consider hemoglobin electrophoresis or HPLC when clinically indicated", "Review liver tests and splenectomy history"], 16 if mcv_cat == "Microcytic (<80)" else 26)
+    if "Spherocytes" in findings:
+        candidate("Hemolysis with spherocytes: immune or hereditary causes",
+                  "Spherocytes can accompany immune hemolysis or hereditary spherocytosis; they are not specific for either cause and can also follow transfusion.",
+                  "Spherocytes", ["Check DAT to distinguish immune from nonimmune hemolysis in the clinical context", "Correlate spherocytes with hemolysis testing, family history, and transfusion history", "Consider hematology assessment if hemolysis is confirmed or the cause remains unclear"], 10)
+    if "Macro-ovalocytes / hypersegmented neutrophils" in findings:
+        candidate("Megaloblastic pattern requiring vitamin and medication assessment",
+                  "Macro-ovalocytes or hypersegmented neutrophils suggest impaired DNA synthesis; evaluate B12, folate, and relevant medications without assuming a deficiency from morphology alone.",
+                  "Macro-ovalocytes / hypersegmented neutrophils", ["Review B12 and folate results and DNA-synthesis-inhibiting medications", "Consider methylmalonic acid when B12 is borderline or clinical suspicion persists"], 17)
+    if "Other abnormality" in findings:
+        result["steps"].append("Review the specific reported morphology and seek hematology input if concerning")
+    result["steps"] = dedupe_lines(result["steps"])
+    return result
+
+
+def exposure_reasoning(exposures: list[str], mcv_cat: str | None,
+                       marrow_response: str, other_cytopenias: str | None,
+                       ferritin: float | None, b12: float | None,
+                       folate_status: dict[str, Any], rapid_onset: str | None,
+                       known: dict[str, bool]) -> dict[str, Any]:
+    result: dict[str, Any] = {"diagnoses": [], "steps": [], "notes": []}
+    low_response = marrow_response in ("Inadequate response", "Inadequate/low reticulocyte response")
+    high_response = marrow_response in ("Appropriate response", "Appropriate/high reticulocyte response")
+    macro = mcv_cat == "Macrocytic (>100)"
+    bleeding = [x for x in exposures if x in {"NSAIDs / aspirin (chronic)", "Anticoagulant/antiplatelet use"}]
+    if bleeding:
+        result["notes"].append("Bleeding-risk medication history: " + ", ".join(bleeding) + ". This increases concern for bleeding but does not establish blood loss.")
+        result["steps"].append("Assess overt and occult bleeding, medication indication, dose, and CBC trend with the prescribing clinician")
+        if (ferritin is not None and ferritin < 30) or high_response or rapid_onset == "Yes":
+            add_dx(result["diagnoses"], "Possible medication-associated blood loss", "Bleeding-risk medication use with depleted iron stores, an increased reticulocyte response, or an acute Hb drop supports investigating blood loss; exposure alone is insufficient.", bleeding, ["Assess GI, gynecologic, or other bleeding sources as clinically appropriate"], "Possible", 19)
+    b12_risk = [x for x in exposures if x in {"PPI (long-term)", "Metformin (long-term)"}]
+    if b12_risk:
+        result["notes"].append("Long-term " + ", ".join(b12_risk) + " can contribute to B12 deficiency; confirm with the entered laboratory results.")
+        if b12 is None:
+            result["steps"].append("Check vitamin B12")
+        elif b12 < 300:
+            result["steps"].append("Review medication-related B12 risk and assess dietary or malabsorption contributors")
+            if b12 >= 200:
+                result["steps"].append("Consider methylmalonic acid to clarify borderline B12 status")
+        else:
+            result["steps"].append("Review duration and indication of B12-risk medications; consider further B12 assessment only if clinical suspicion persists")
+    if "Alcohol use (heavy)" in exposures:
+        result["notes"].append("Heavy alcohol use may contribute through macrocytosis, nutritional deficiency, liver disease, or marrow suppression.")
+        result["steps"].extend(["Assess alcohol intake, nutrition, and liver tests", *missing_vitamin_tests(known)])
+        if macro or low_response:
+            add_dx(result["diagnoses"], "Possible alcohol-associated macrocytosis or underproduction", "Heavy alcohol use with macrocytosis or an inadequate marrow response may contribute to anemia; nutritional and other causes can coexist.", ["Heavy alcohol use", marrow_response], ["Assess alcohol intake, nutrition, and liver tests"], "Possible", 25)
+    drugs = [x for x in exposures if x in MARROW_SUPPRESSIVE_EXPOSURES]
+    if drugs:
+        result["notes"].append("Potential medication-related macrocytosis or marrow suppression: " + ", ".join(drugs) + ". Correlate with treatment timing and the CBC.")
+        result["steps"].append("Review dose, duration, start date, and CBC trend for " + ", ".join(drugs) + " with the treating clinician")
+        if macro or low_response or other_cytopenias == "Yes":
+            add_dx(result["diagnoses"], "Possible medication-associated macrocytosis or marrow suppression", "The selected medication history and a compatible blood-count pattern support considering a treatment contribution. Do not infer causality from exposure alone.", drugs + [marrow_response], ["Review treatment timing and CBC trends with the prescribing clinician", "Evaluate nutritional and other reversible contributors"], "Possible", 21)
+        if "Folate-antagonist medication" in exposures:
+            result["steps"].extend(missing_vitamin_tests(known))
+            result["steps"].append("Review folate-antagonist effects with the prescribing clinician; toxicity may occur even with a normal folate result")
+        if "Linezolid" in exposures:
+            result["steps"].append("Review serial CBC monitoring during linezolid therapy with the treating clinician")
+    if "Radiation therapy" in exposures:
+        result["notes"].append("Radiation involving active marrow may contribute to underproduction; assess the field, dose, and timing.")
+        result["steps"].append("Review radiation field, dose, timing, and CBC trend")
+        if low_response or other_cytopenias == "Yes":
+            add_dx(result["diagnoses"], "Possible radiation-associated marrow suppression", "Radiation involving active marrow may reduce blood-cell production; correlate the cytopenias with radiation field and treatment timing.", ["Radiation therapy", marrow_response], ["Coordinate with the treating oncology team and consider hematology evaluation"], "Possible", 23)
+    if "Recent transfusion (last 3 months)" in exposures:
+        result["notes"].append("Recent transfusion can alter the CBC and morphology; donor cells may affect hemoglobinopathy testing.")
+        result["steps"].append("Review the pretransfusion CBC, transfusion date, and timing of morphology or hemoglobinopathy testing")
+    result["steps"] = dedupe_lines(result["steps"])
+    return result
+
+
+def hematology_referral_reasons(
+    hb: float | None,
+    other_cytopenias: str | None,
+    smear_abnormal: str | None,
+    ldh: str | None,
+    haptoglobin: str | None,
+    indirect_bili: str | None,
+    diagnoses: list[dict[str, Any]],
+    morphology: dict[str, Any] | None = None,
+    unexplained_confirmed: bool = False,
+) -> list[str]:
+    """Use the full differential, including candidates outside the displayed top three."""
+    reasons: list[str] = []
+    if hb is not None and hb < 7:
+        reasons.append("Hemoglobin below 7 g/dL: severe anemia requiring prompt clinical assessment and hematology evaluation, regardless of reported symptoms.")
+    if other_cytopenias == "Yes":
+        reasons.append("Additional cytopenias or pancytopenia raise concern for a marrow process.")
+    morphology = morphology or {"referrals": [], "diagnoses": []}
+    reasons.extend(morphology["referrals"])
+    if smear_abnormal == "Yes" and not morphology["diagnoses"]:
+        reasons.append("Abnormal peripheral smear of unspecified type: review the actual morphology to determine whether hematology evaluation is indicated.")
+    if ldh == "High" and haptoglobin == "Low" and indirect_bili == "High":
+        reasons.append("Biochemical hemolysis pattern: consider hematology evaluation, especially if severe, unexplained, or associated with abnormal morphology.")
+    titles = {item["title"] for item in diagnoses}
+    if "Bone marrow process or marrow suppression" in titles:
+        reasons.append("Suspected bone marrow process or marrow suppression: consider hematology evaluation, particularly if the inadequate reticulocyte response remains unexplained.")
+    if unexplained_confirmed:
+        reasons.append("Anemia remains unexplained after the entered baseline tests and clinician-confirmed review: consider hematology evaluation for a marrow or other less common cause.")
+    if "Possible medication-associated macrocytosis or marrow suppression" in titles and other_cytopenias == "Yes":
+        reasons.append("Possible medication-associated marrow suppression with additional cytopenias: coordinate hematology evaluation with the treating clinician.")
+    if "Possible radiation-associated marrow suppression" in titles:
+        reasons.append("Possible radiation-associated marrow suppression with an inadequate reticulocyte response or additional cytopenias: consider hematology evaluation in coordination with the treating oncology team.")
+    return dedupe_lines(reasons)
+
+
 def interpret_folate(
     serum: float | None, rbc: float | None, rbc_lower_limit: float | None,
 ) -> dict[str, Any]:
@@ -479,7 +653,7 @@ def next_most_informative(
     if mcv_cat == "Microcytic (<80)":
         return ["Complete iron studies with ferritin and TSAT"] if not known["iron_complete"] else ["Assess bleeding source risk as clinically appropriate"]
     if mcv_cat == "Normocytic (80–100)":
-        if not known["retic_any"]:
+        if not known.get("retic_interpretable", known["retic_any"]):
             return ["Reticulocyte count or RPI"]
         if marrow_response in ("Appropriate response", "Appropriate/high reticulocyte response"):
             missing: list[str] = []
@@ -488,13 +662,13 @@ def next_most_informative(
             if not known["smear"]:
                 missing.append("Peripheral smear review")
             return missing or ["Differentiate blood loss from hemolysis"]
-        return ["Evaluate iron status, kidney function, inflammation, and marrow suppression"]
+        return ["Evaluate iron status, kidney function, and inflammation; assess marrow causes if the anemia remains unexplained after the initial evaluation"]
     if mcv_cat == "Macrocytic (>100)":
         if not known["vits_complete"]:
             return missing_vitamin_tests(known)
         if not known["tsh"]:
             return ["TSH"]
-        if smear_abnormal is None:
+        if not known["smear"]:
             return ["Peripheral smear result"]
         return ["Review medications, alcohol exposure, liver disease, and marrow causes"]
     return ["Select an MCV category"]
@@ -505,6 +679,7 @@ def progressive_tree_dot(
     marrow_response: str,
     known: dict[str, bool],
     iron_pattern: dict[str, str] | None,
+    context_label: str | None = None,
 ) -> str:
     nodes = [("Start", "Start")]
     if mcv_cat is None:
@@ -516,7 +691,7 @@ def progressive_tree_dot(
             nodes.append(("Current", "Complete iron studies" if not known["iron_complete"] else iron_pattern["title"] if iron_pattern else "Assess iron pattern"))
         elif mcv_cat == "Normocytic (80–100)":
             nodes.append(("Path", "Normocytic pathway"))
-            if not known["retic_any"]:
+            if not known.get("retic_interpretable", known["retic_any"]):
                 nodes.append(("Current", "Obtain reticulocyte response"))
             else:
                 nodes.append(("Retic", marrow_response))
@@ -533,6 +708,8 @@ def progressive_tree_dot(
             else:
                 nodes.append(("Current", "Review liver, medications, alcohol, and marrow causes"))
 
+    if context_label:
+        nodes.append(("Context", context_label))
     dot = [
         "digraph G {",
         "rankdir=TB;",
@@ -556,11 +733,15 @@ def filter_suggestions(lines: list[str], known: dict[str, bool]) -> list[str]:
     filtered: list[str] = []
     for line in lines:
         lower = line.lower()
-        if "peripheral smear" in lower and known["smear"]:
+        if lower in {"peripheral smear review", "peripheral smear result", "peripheral smear review if not already available"} and known["smear"]:
             continue
-        if ("reticulocyte" in lower or "rpi" in lower) and known["retic_any"]:
+        if lower in {"reticulocyte count or rpi", "reticulocyte count", "rpi"} and known.get("retic_interpretable", known["retic_any"]):
             continue
-        if ("ferritin" in lower or "tsat" in lower or "iron studies" in lower) and known["iron_complete"]:
+        if lower in {"complete iron studies", "complete iron studies with ferritin and tsat"}:
+            if not known["ferritin"]:
+                filtered.append("Check ferritin")
+            if not known["tsat"]:
+                filtered.append("Check TSAT")
             continue
         if lower in {"vitamin b12 and folate", "check vitamin b12 and folate", "check b12 and folate"}:
             filtered.extend(missing_vitamin_tests(known))
@@ -569,11 +750,14 @@ def filter_suggestions(lines: list[str], known: dict[str, bool]) -> list[str]:
             continue
         if lower == "check folate" and known["folate"]:
             continue
-        if "tsh" in lower and known["tsh"]:
+        if lower in {"tsh", "check tsh if not already entered"} and known["tsh"]:
             continue
-        if ("egfr" in lower or "creatinine" in lower) and known["egfr"]:
+        if lower == "egfr or creatinine" and known["egfr"]:
             continue
-        if ("hemolysis markers" in lower or "ldh" in lower or "haptoglobin" in lower or "indirect bilirubin" in lower) and known["hemo_complete"]:
+        if lower == "complete hemolysis markers":
+            missing = [label for key, label in (("ldh", "LDH"), ("haptoglobin", "haptoglobin"), ("indirect_bili", "indirect bilirubin")) if not known[key]]
+            if missing:
+                filtered.append("Check " + ", ".join(missing) + " to complete hemolysis assessment")
             continue
         filtered.append(line)
     return dedupe_lines(filtered)
@@ -598,6 +782,8 @@ def reset_app() -> None:
         "other_cytopenias": "Select...",
         "rapid_onset": "Select...",
         "smear_abnormal": "Select...",
+        "smear_findings": [],
+        "initial_evaluation_unexplained": "Select...",
 
         # Reticulocytes
         "retic_mode": "Qualitative",
@@ -695,6 +881,14 @@ with st.expander("CBC context (optional)", expanded=False):
         rapid_onset = selected(st.selectbox("Rapid onset or acute Hb drop?", ["Select...", "Yes", "No", "Unknown"], key="rapid_onset"))
     with c3:
         smear_abnormal = selected(st.selectbox("Peripheral smear abnormal?", ["Select...", "Yes", "No", "Unknown"], key="smear_abnormal"))
+    smear_findings = []
+    if smear_abnormal == "Yes":
+        smear_findings = st.multiselect("Reported peripheral smear findings", SMEAR_FINDINGS, key="smear_findings", help="Select all findings actually reported. Leave empty if the morphology is not specified.")
+    initial_evaluation_unexplained = selected(st.selectbox(
+        "Initial evaluation completed without an explanation?",
+        ["Select...", "Yes", "No", "Unknown"], key="initial_evaluation_unexplained",
+        help="Select Yes only after clinical review of bleeding, inflammatory disease, liver disease, nutrition, medications, alcohol, and the initial laboratory evaluation. Missing tests will still be flagged.",
+    ))
 
 st.subheader("Reticulocytes")
 retic_qual = None
@@ -820,6 +1014,27 @@ inputs = {
     "smear_abnormal": smear_abnormal,
 }
 known = build_known(inputs)
+known["retic_interpretable"] = marrow_response != "Unknown"
+known["folate_interpretable"] = known["folate"] and not folate_status["rbc_needs_reference"] and not folate_status["discordant"]
+vitamins_resolved = b12 is not None and b12 >= 300 and known["folate_interpretable"] and not folate_status["low"]
+workup_gaps = evaluation_gaps(inputs, known, folate_status, marrow_response)
+known["initial_complete"] = not workup_gaps
+morphology = smear_reasoning(smear_findings, mcv_cat)
+exposure_context = exposure_reasoning(exposures, mcv_cat, marrow_response, other_cytopenias, ferritin, b12, folate_status, rapid_onset, known)
+# This is an app completeness check, not a claim that every cause has been excluded.
+measured_explanation = (
+    (ferritin is not None and ferritin < 30) or (tsat is not None and tsat < 20)
+    or (b12 is not None and b12 < 300) or folate_status["low"]
+    or (tsh is not None and (tsh > 5 or tsh < 0.4))
+    or (egfr is not None and egfr < 60)
+    or ldh == "High" or haptoglobin == "Low" or indirect_bili == "High"
+)
+unexplained_confirmed = bool(
+    initial_evaluation_unexplained == "Yes" and not workup_gaps and mcv_cat is not None
+    and not (hb is not None and sex is not None and ((sex == "Female" and hb >= 12) or (sex == "Male" and hb >= 13)))
+    and not measured_explanation and not exposure_context["diagnoses"]
+    and not smear_findings
+)
 if rbc_folate is not None and rbc_folate_lower_limit is not None:
     st.markdown("<style>" + field_style("RBC folate (ng/mL RBC)", "abnormal" if rbc_folate < rbc_folate_lower_limit else "normal") + "</style>", unsafe_allow_html=True)
 iron_pattern = interpret_iron_pattern(ferritin, tsat)
@@ -827,13 +1042,13 @@ iron_pattern = interpret_iron_pattern(ferritin, tsat)
 if teaching_mode:
     with st.sidebar:
         st.markdown('<div class="sidebar-title">Live reasoning map</div>', unsafe_allow_html=True)
-        next_items = next_most_informative(mcv_cat, marrow_response, known, smear_abnormal)
+        next_items = dedupe_lines(morphology["steps"] + exposure_context["steps"] + next_most_informative(mcv_cat, marrow_response, known, smear_abnormal))[:4]
         st.markdown(
             '<div class="next-card"><div class="next-card-label">Next most informative</div>'
             f'<div class="next-card-value">{"<br>".join(safe_text(item) for item in next_items)}</div></div>',
             unsafe_allow_html=True,
         )
-        st.graphviz_chart(progressive_tree_dot(mcv_cat, marrow_response, known, iron_pattern), use_container_width=True)
+        st.graphviz_chart(progressive_tree_dot(mcv_cat, marrow_response, known, iron_pattern, context_label=(morphology["diagnoses"] or exposure_context["diagnoses"] or [{}])[0].get("title")), use_container_width=True)
         st.caption("Only the active clinical pathway is displayed.")
 
 
@@ -842,6 +1057,12 @@ if teaching_mode:
 # ============================================================
 st.markdown("---")
 st.header("Clinical summary")
+
+dx: list[dict[str, Any]] = []
+for alert in morphology["alerts"]:
+    st.warning(alert)
+if hb is not None and hb < 7:
+    st.warning("Hemoglobin is below 7 g/dL. Arrange prompt clinical assessment, including evaluation of transfusion needs in the clinical context. Acute management should not wait for an outpatient hematology appointment.")
 
 if mcv_cat is None:
     st.info("Select an MCV category to generate the clinical impression and ranked differential.")
@@ -853,7 +1074,16 @@ else:
     if no_anemia:
         st.success("No anemia is detected using the entered hemoglobin and sex-specific threshold.")
     else:
-        dx: list[dict[str, Any]] = []
+        dx = [*morphology["diagnoses"], *exposure_context["diagnoses"]]
+        if workup_gaps:
+            st.info("Some evaluation results are missing or need clarification. Missing data do not establish unexplained anemia; choose further testing for the clinical context. Concerning findings still warrant directed evaluation.")
+            with st.expander("Missing results / clarification needed", expanded=False):
+                for gap in workup_gaps:
+                    st.markdown(f"- {gap}")
+        elif unexplained_confirmed:
+            st.info("The clinician has confirmed that anemia remains unexplained after the entered baseline evaluation and clinical review.")
+        else:
+            st.caption("Baseline test entries are complete. Review the clinical context and potential contributors before describing the anemia as unexplained.")
 
         if mcv_cat == "Microcytic (<80)":
             if ferritin is not None and ferritin >= 100 and tsat is not None and tsat < 20:
@@ -866,7 +1096,7 @@ else:
                     "Supported",
                     15,
                 )
-            elif not (ferritin is not None and ferritin < 30):
+            elif known["iron_complete"] and not (ferritin is not None and ferritin < 30):
                 evidence = ["Microcytosis"]
                 if ferritin is not None:
                     evidence.append(f"Ferritin {fmt(ferritin, 0)} ng/mL")
@@ -884,25 +1114,26 @@ else:
             if marrow_response in ("Appropriate response", "Appropriate/high reticulocyte response"):
                 add_dx(dx, "Blood loss", "An appropriate marrow response can occur after acute or ongoing blood loss.", ["Normocytic anemia", marrow_response], ["Assess overt and occult bleeding history", "Evaluate GI or gynecologic sources as appropriate"], "Supported", 20)
                 add_dx(dx, "Hemolysis", "An appropriate reticulocyte response may reflect increased red-cell destruction.", ["Normocytic anemia", marrow_response], ["Complete hemolysis markers", "DAT when immune hemolysis is suspected", "Peripheral smear review if not already available"], "Possible", 25)
-            else:
-                add_dx(dx, "Anemia of chronic inflammation", "A normocytic anemia with an inadequate or unknown marrow response commonly occurs with chronic disease.", ["Normocytic anemia", marrow_response], ["Review chronic inflammatory disease burden", "Complete iron studies", "Consider inflammatory markers when indicated"], "Possible", 30)
-                if egfr is not None and egfr < 60:
-                    add_dx(dx, "Anemia associated with chronic kidney disease", "Reduced kidney function may cause a hypoproliferative normocytic anemia.", [f"eGFR {fmt(egfr, 0)}", "Normocytic anemia"], ["Confirm iron sufficiency", "Review kidney-disease severity and trend"], "Supported", 18)
-                if other_cytopenias == "Yes" or smear_abnormal == "Yes" or marrow_response in ("Inadequate response", "Inadequate/low reticulocyte response"):
+            elif marrow_response in ("Inadequate response", "Inadequate/low reticulocyte response"):
+                add_dx(dx, "Anemia of chronic inflammation", "An inadequate marrow response can accompany inflammatory disease; confirm the clinical context rather than assuming inflammation from the blood count alone.", ["Normocytic anemia", marrow_response], ["Review chronic inflammatory disease burden", "Complete iron studies", "Consider inflammatory markers when indicated"], "Possible", 30)
+                if other_cytopenias == "Yes" or {"Blasts", "Dysplasia"}.intersection(smear_findings) or unexplained_confirmed:
                     evidence = ["Underproduction pattern"]
                     if other_cytopenias == "Yes":
                         evidence.append("Additional cytopenias")
-                    if smear_abnormal == "Yes":
-                        evidence.append("Abnormal smear")
-                    add_dx(dx, "Bone marrow process or marrow suppression", "An inadequate marrow response, other cytopenias, or abnormal morphology may indicate marrow pathology or medication-related suppression.", evidence, ["Trend complete blood count", "Review medication and exposure history", "Consider hematology evaluation if unexplained"], "Supported" if other_cytopenias == "Yes" or smear_abnormal == "Yes" else "Possible", 22)
+                    if {"Blasts", "Dysplasia"}.intersection(smear_findings):
+                        evidence.append("Marrow-concerning smear morphology")
+                    add_dx(dx, "Bone marrow process or marrow suppression", "An inadequate marrow response, other cytopenias, or abnormal morphology may indicate marrow pathology or medication-related suppression.", evidence, ["Trend complete blood count", "Review medication and exposure history", "Consider hematology evaluation if unexplained"], "Supported" if other_cytopenias == "Yes" else "Possible", 22)
 
         elif mcv_cat == "Macrocytic (>100)":
-            if (b12 is None or b12 >= 200) and not folate_status["low"]:
+            if vitamins_resolved:
                 evidence = ["Macrocytosis"]
                 if b12 is not None:
                     evidence.append(f"B12 {fmt(b12, 0)} pg/mL")
                 evidence.extend(folate_status["evidence"])
-                add_dx(dx, "Non-megaloblastic macrocytosis or marrow disorder", "Consider alcohol, liver disease, hypothyroidism, medication effects, reticulocytosis, or marrow pathology. Missing vitamin results do not exclude deficiency.", evidence, ["Review medications and alcohol exposure", "Consider liver testing", "Check TSH if not already entered", "Consider hematology evaluation if persistent or unexplained"], "Possible", 30)
+                add_dx(dx, "Non-megaloblastic macrocytosis or marrow disorder", "Entered vitamin results do not show deficiency. Assess alcohol, liver disease, thyroid disease, medications, reticulocytosis, and marrow pathology; this does not by itself establish an unexplained marrow disorder.", evidence, ["Review medications and alcohol exposure", "Consider liver testing", "Check TSH if not already entered", "Consider hematology evaluation if persistent or unexplained"], "Possible", 30)
+
+        if mcv_cat == "Normocytic (80–100)" and egfr is not None and egfr < 60 and marrow_response not in ("Appropriate response", "Appropriate/high reticulocyte response"):
+            add_dx(dx, "Anemia associated with chronic kidney disease", "Reduced kidney function may contribute to normocytic anemia. Confirm the reticulocyte response and evaluate coexisting causes when results are missing.", [f"eGFR {fmt(egfr, 0)}", "Normocytic anemia"], ["Confirm iron sufficiency", "Review kidney-disease severity and trend", "Reticulocyte count or RPI"], "Supported" if marrow_response != "Unknown" else "Possible", 18)
 
         if ferritin is not None and ferritin < 30:
             evidence = [f"Ferritin {fmt(ferritin, 0)} ng/mL", f"MCV: {mcv_cat.split(' ')[0]}"]
@@ -918,12 +1149,6 @@ else:
         if folate_status["low"]:
             add_dx(dx, "Possible folate deficiency" if folate_status["discordant"] else "Folate deficiency", "A folate result below its reference limit supports possible deficiency; interpret with B12 status and the clinical context." + (" Serum and RBC results are discordant and require review." if folate_status["discordant"] else ""), folate_status["evidence"], ["Assess nutrition and alcohol exposure", "Review folate-antagonist medications", "Review B12 status before attributing findings to folate deficiency"], "Possible" if folate_status["discordant"] or (folate is None or folate >= 4) else "Strongly supported", 8)
 
-        if "Radiation therapy" in exposures and (
-            marrow_response in ("Inadequate response", "Inadequate/low reticulocyte response")
-            or other_cytopenias == "Yes"
-        ):
-            add_dx(dx, "Possible radiation-associated marrow suppression", "Radiation therapy involving active marrow may contribute to reduced blood-cell production. Exposure alone does not establish the cause of anemia.", ["Radiation therapy history", marrow_response] + (["Additional cytopenias"] if other_cytopenias == "Yes" else []), ["Review radiation field, dose, and timing with the treating team", "Trend CBC and correlate cytopenias with treatment timing", "Consider hematology evaluation if persistent or unexplained"], "Possible", 23)
-
         hemolysis_pattern = ldh == "High" and haptoglobin == "Low" and indirect_bili == "High"
         if hemolysis_pattern:
             add_dx(dx, "Hemolysis", "High LDH, low haptoglobin, and elevated indirect bilirubin form a classic biochemical hemolysis pattern.", ["High LDH", "Low haptoglobin", "High indirect bilirubin"], ["DAT when immune hemolysis is suspected", "Review peripheral smear findings", "Consider G6PD testing when clinically indicated"], "Strongly supported", 4)
@@ -931,9 +1156,18 @@ else:
         if tsh is not None and tsh > 5:
             add_dx(dx, "Hypothyroidism-associated anemia", "An elevated TSH may contribute to normocytic or macrocytic anemia.", [f"TSH {fmt(tsh, 2)} μIU/mL"], ["Review free T4", "Address thyroid dysfunction as clinically appropriate"], "Supported", 24)
 
-        if smear_abnormal == "Yes":
+        if smear_abnormal == "Yes" and not morphology["diagnoses"]:
             add_dx(dx, "Abnormal peripheral smear requiring directed evaluation", "The smear is already known to be abnormal. Evaluation should be guided by the specific morphology rather than repeating a generic smear recommendation.", ["Abnormal smear documented"], ["Identify the reported morphology", "Correlate morphology with CBC, reticulocytes, and hemolysis markers", "Consider hematology input for blasts, schistocytes, or dysplasia"], "Supported", 3)
 
+        if other_cytopenias == "Yes" and not any(item["title"] == "Bone marrow process or marrow suppression" for item in dx):
+            add_dx(dx, "Bone marrow process or marrow suppression", "Anemia with another cytopenia warrants evaluating marrow disease as well as nutritional, drug-related, and other reversible causes.", ["Additional cytopenias"], ["Review the complete CBC and differential", "Consider hematology evaluation for multiple affected cell lines"], "Possible", 22)
+        # Add risk context to confirmed/possible vitamin findings without creating a
+        # medication-induced deficiency diagnosis from medication history alone.
+        for item in dx:
+            if item["title"] in {"Vitamin B12 deficiency", "Borderline vitamin B12 status"}:
+                item["evidence"].extend(x for x in exposures if x in {"PPI (long-term)", "Metformin (long-term)"})
+            if "Folate deficiency" == item["title"] or "Possible folate deficiency" == item["title"]:
+                item["evidence"].extend(x for x in exposures if x in {"Alcohol use (heavy)", "Folate-antagonist medication"})
         dx = dedupe_dx(sorted(dx, key=lambda item: item["priority"]))
 
         mixed_findings: list[str] = []
@@ -946,7 +1180,7 @@ else:
         if "Recent transfusion (last 3 months)" in exposures:
             mixed_findings.append("Recent transfusion may alter MCV and RDW, reducing the reliability of morphology-based classification.")
 
-        morphology = mcv_cat.split(" ")[0].lower()
+        mcv_morphology = mcv_cat.split(" ")[0].lower()
         physiology = ""
         if marrow_response in ("Appropriate response", "Appropriate/high reticulocyte response"):
             physiology = " with an appropriate marrow response"
@@ -956,12 +1190,12 @@ else:
         if dx:
             top_titles = [item["title"] for item in dx[:2]]
             clinical_impression = (
-                f"{morphology.capitalize()} anemia{physiology}; {top_titles[0]} is the leading consideration."
+                f"{mcv_morphology.capitalize()} anemia{physiology}; {top_titles[0]} is the leading consideration."
                 if len(top_titles) == 1
-                else f"{morphology.capitalize()} anemia{physiology}; leading considerations are {top_titles[0]} and {top_titles[1]}."
+                else f"{mcv_morphology.capitalize()} anemia{physiology}; leading considerations are {top_titles[0]} and {top_titles[1]}."
             )
         else:
-            clinical_impression = f"{morphology.capitalize()} anemia{physiology}; additional laboratory data are needed to identify the leading etiology."
+            clinical_impression = f"{mcv_morphology.capitalize()} anemia{physiology}; additional laboratory data are needed to identify the leading etiology."
 
         st.markdown('<div class="summary-card"><div class="summary-label">Clinical impression</div>' f'<div class="summary-value">{safe_text(clinical_impression)}</div></div>', unsafe_allow_html=True)
 
@@ -986,23 +1220,28 @@ else:
             base_steps = ["Review discordant serum and RBC folate results with B12 status"] + base_steps
         if "Radiation therapy" in exposures:
             base_steps = ["Review radiation field, dose, timing, and CBC trend"] + base_steps
-        filtered_steps = filter_suggestions(base_steps + general_steps, known)
+        filtered_steps = filter_suggestions(morphology["steps"] + exposure_context["steps"] + workup_gaps + base_steps + general_steps, known)
         tests: list[str] = []
         actions: list[str] = []
         for step in filtered_steps:
-            if any(term in step.lower() for term in ("assess", "review", "evaluate", "differentiate", "consider", "monitor", "trend")):
+            if any(term in step.lower() for term in ("assess", "review", "evaluate", "differentiate", "consider", "monitor", "trend", "arrange", "seek", "coordinate")):
                 actions.append(step)
             else:
                 tests.append(step)
         c1, c2 = st.columns(2)
         with c1:
             st.markdown("**Next tests**")
-            for item in dedupe_lines(tests)[:3]:
+            for item in dedupe_lines(tests):
                 st.markdown(f"- {item}")
         with c2:
             st.markdown("**Next clinical actions**")
-            for item in dedupe_lines(actions)[:3]:
+            for item in dedupe_lines(actions):
                 st.markdown(f"- {item}")
+
+        if exposure_context["notes"]:
+            with st.expander("How medications and exposures affect this evaluation", expanded=False):
+                for note in exposure_context["notes"]:
+                    st.markdown(f"- {note}")
 
         st.header("Most likely etiologies")
         if not dx:
@@ -1031,22 +1270,23 @@ else:
                     else:
                         st.caption("No additional workup is suggested based on the information already entered.")
 
-        st.markdown("---")
-        with st.expander("When to consider Hematology referral", expanded=False):
-            referral_reasons: list[str] = []
-            if hb is not None and hb < 7 and (symptomatic_any in ("Yes", "Unknown") or high_risk_symptoms in ("Yes", "Unknown")):
-                referral_reasons.append("Severe anemia with symptoms or high-risk features.")
-            if other_cytopenias == "Yes":
-                referral_reasons.append("Anemia with another cytopenia or pancytopenia.")
-            if smear_abnormal == "Yes":
-                referral_reasons.append("Abnormal peripheral smear, especially blasts, schistocytes, dysplasia, or other concerning morphology.")
-            if hemolysis_pattern:
-                referral_reasons.append("Biochemical evidence of hemolysis that is severe, unexplained, or associated with abnormal morphology.")
-            if referral_reasons:
-                for reason in dedupe_lines(referral_reasons):
-                    st.markdown(f"- {reason}")
-            else:
-                st.caption("No specific referral trigger was identified from the entered data. Clinical judgment still applies.")
+if morphology["steps"] and (mcv_cat is None or (hb is not None and sex is not None and ((sex == "Female" and hb >= 12) or (sex == "Male" and hb >= 13)))):
+    with st.expander("Directed evaluation of reported smear findings", expanded=True):
+        for step in morphology["steps"]:
+            st.markdown(f"- {step}")
+
+# Referral assessment remains available even before an MCV category is selected.
+referral_reasons = hematology_referral_reasons(
+    hb, other_cytopenias, smear_abnormal, ldh, haptoglobin, indirect_bili, dx,
+    morphology=morphology, unexplained_confirmed=unexplained_confirmed,
+)
+st.markdown("---")
+with st.expander("When to consider Hematology referral", expanded=bool(referral_reasons)):
+    if referral_reasons:
+        for reason in referral_reasons:
+            st.markdown(f"- {reason}")
+    else:
+        st.caption("No specific referral trigger was identified from the entered data. Clinical judgment still applies.")
 
 st.markdown("---")
 st.caption("AnemiaDx • Created by Manal Ahmidouch • GMA Clinic / Medical Education • Educational use only")
